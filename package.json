@@ -21,7 +21,9 @@
     "files": [
       "dist/**",
       "electron/**",
-      "package.json"
+      "build/icon.png",
+      "package.json",
+      "!node_modules/**/*"
     ],
     "win": {
       "target": [
