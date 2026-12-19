@@ -1,0 +1,130 @@
+name: Build & release (Android APK + Windows)
+
+# Every push to main: run the tests, then build the Android APK and the Windows installer + portable app
+# in parallel, and publish them together on one Releases page (newest = "Latest").
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VERSION: 0.1.${{ github.run_number }}
+  APP_VERSION: 0.1.${{ github.run_number }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      - name: Typecheck
+        run: npx tsc --noEmit
+      - name: Unit & integration tests
+        run: npm test
+
+  prepare:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create draft release (build jobs upload straight into it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "v${VERSION}" -R "${{ github.repository }}" >/dev/null 2>&1 || \
+          gh release create "v${VERSION}" -R "${{ github.repository }}" --draft --target "${{ github.sha }}" \
+            --title "Persona Lab ${VERSION}" --notes-file - <<'NOTES'
+          Persona Lab — Phase 1 + 2 (app shell, TR/EN, encrypted storage, Psychology Studio text conversations, Knowledge Library with RAG, memory manager, journal, flashcards).
+          Android: download the .apk on the phone, open it, allow "install unknown apps" if asked. Later versions install over it and keep your data.
+          Windows Setup: per-user install (no admin), Start-menu and desktop shortcuts; uninstalling keeps your data.
+          Windows portable: the .zip holds a single .exe; nothing is installed.
+          Windows builds are not code-signed, so SmartScreen may ask: "More info" → "Run anyway".
+          First run: Settings → AI providers → paste your Anthropic API key (stored in the OS vault).
+          NOTES
+
+  android:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      - name: Build web app
+        run: npm run build
+      - name: Copy web build into the Android project
+        run: npx cap sync android
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - uses: android-actions/setup-android@v4
+      - name: Build signed APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+      - name: Name the APK
+        run: cp android/app/build/outputs/apk/release/app-release.apk "PersonaLab-${VERSION}.apk"
+      - name: Upload to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "v${VERSION}" "PersonaLab-${VERSION}.apk" --clobber -R "${{ github.repository }}"
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build Windows installer + portable app
+        run: npm run dist:win -- --publish never -c.extraMetadata.version=${VERSION}
+      - name: Name the files and zip the portable app
+        run: |
+          cp release/*-portable.exe "PersonaLab-${VERSION}-Windows.exe"
+          cp release/*-setup.exe "PersonaLab-${VERSION}-Windows-Setup.exe"
+          7z a -tzip "PersonaLab-${VERSION}-Windows.zip" "PersonaLab-${VERSION}-Windows.exe"
+      - name: Upload to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "v${VERSION}" "PersonaLab-${VERSION}-Windows-Setup.exe" "PersonaLab-${VERSION}-Windows.zip" --clobber -R "${{ github.repository }}"
+
+  release:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release (only when every package built)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh release view "v${VERSION}" -R "${{ github.repository }}" --json assets --jq '.assets | length')
+          echo "assets: $n"
+          test "$n" -ge 3
+          gh release edit "v${VERSION}" -R "${{ github.repository }}" --draft=false --latest

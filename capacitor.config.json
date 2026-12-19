@@ -1,0 +1,7 @@
+{
+  "appId": "com.kumcap.personalab",
+  "appName": "Persona Lab",
+  "webDir": "dist",
+  "backgroundColor": "#0E1013",
+  "android": { "allowMixedContent": false, "webContentsDebuggingEnabled": false }
+}
